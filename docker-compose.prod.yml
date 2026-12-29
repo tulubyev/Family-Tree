@@ -1,0 +1,32 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+    networks:
+      - traefik-public
+      - family-db
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik-public
+      - 'traefik.http.routers.family-tree.rule=Host(`you-family.ru`)'
+      - traefik.http.routers.family-tree.entrypoints=websecure
+      - traefik.http.routers.family-tree.tls.certresolver=letsencrypt
+      - traefik.http.routers.family-tree.service=family-tree
+      - traefik.http.services.family-tree.loadbalancer.server.port=3000
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+networks:
+  traefik-public:
+    external: true
+    name: traefik-public
+  family-db:
+    external: true
+    name: ${FAMILY_DB_NETWORK:?Set FAMILY_DB_NETWORK in .env}
