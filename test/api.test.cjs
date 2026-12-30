@@ -70,3 +70,24 @@ test('setting a cover checks that the photo belongs to the selected person and a
   const r=await call('PATCH','/api/photo?archive=2&person=p&photo=9',{headers:{origin:'https://you-family.ru',cookie:'family_session='+('a'.repeat(64))}});
   assert.equal(r.status,404);assert.ok(queries.some(([q,args])=>q.startsWith('SELECT 1 FROM person_photos')&&args.join(',')==='2,p,9'));assert.ok(!queries.some(([q])=>q.startsWith('UPDATE person_photos')));
 });
+
+test('GEDZIP import rejects archives that already contain photographs before replacement',async()=>{
+  const {makeGedzip}=require('../server/gedzip.cjs');const zip=makeGedzip([{id:'p',name:'Имя'}],[]);const queries=[];
+  pool.query=async()=>({rows:[{account_id:'1',archive_id:'2',role:'owner'}]});
+  pool.connect=async()=>({async query(q){queries.push(q);if(q.startsWith('SELECT revision'))return {rows:[{revision:'1'}]};if(q.startsWith('SELECT 1 FROM person_photos'))return {rowCount:1};return {rows:[],rowCount:1}},release(){}});
+  const r=await call('POST','/api/import/gedzip?archive=2&revision=1',{headers:{origin:'https://you-family.ru',cookie:'family_session='+('a'.repeat(64))},raw:zip});
+  assert.equal(r.status,409);assert.ok(queries.includes('ROLLBACK'));assert.ok(!queries.some(q=>q.startsWith('DELETE FROM people')));
+});
+test('GEDZIP import writes tree and photos in one transaction',async()=>{
+  const {makeGedzip}=require('../server/gedzip.cjs');const png=Buffer.from('89504e470d0a1a0a0000','hex');const zip=makeGedzip([{id:'p',name:'Имя'}],[{person_id:'p',mime_type:'image/png',content:png}]);const queries=[];
+  pool.query=async()=>({rows:[{account_id:'1',archive_id:'2',role:'owner'}]});
+  pool.connect=async()=>({async query(q){queries.push(q);if(q.startsWith('SELECT revision'))return {rows:[{revision:'1'}]};if(q.startsWith('SELECT 1 FROM person_photos'))return {rowCount:0};if(q.startsWith('UPDATE archives'))return {rows:[{revision:'2'}]};return {rows:[],rowCount:1}},release(){}});
+  const r=await call('POST','/api/import/gedzip?archive=2&revision=1',{headers:{origin:'https://you-family.ru',cookie:'family_session='+('a'.repeat(64))},raw:zip});
+  assert.equal(r.status,200);assert.ok(queries.some(q=>q.startsWith('INSERT INTO people')));assert.ok(queries.some(q=>q.startsWith('INSERT INTO person_photos')));assert.equal(queries.at(-1),'COMMIT');
+});
+test('failed photo insertion rolls the GEDZIP transaction back',async()=>{
+  const {makeGedzip}=require('../server/gedzip.cjs');const png=Buffer.from('89504e470d0a1a0a0000','hex');const zip=makeGedzip([{id:'p',name:'Имя'}],[{person_id:'p',mime_type:'image/png',content:png}]);const queries=[];
+  pool.query=async()=>({rows:[{account_id:'1',archive_id:'2',role:'owner'}]});
+  pool.connect=async()=>({async query(q){queries.push(q);if(q.startsWith('SELECT revision'))return {rows:[{revision:'1'}]};if(q.startsWith('SELECT 1 FROM person_photos'))return {rowCount:0};if(q.startsWith('INSERT INTO person_photos'))throw Error('test failure');return {rows:[],rowCount:1}},release(){}});
+  await assert.rejects(call('POST','/api/import/gedzip?archive=2&revision=1',{headers:{origin:'https://you-family.ru',cookie:'family_session='+('a'.repeat(64))},raw:zip}));assert.equal(queries.at(-1),'ROLLBACK');
+});
