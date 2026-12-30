@@ -37,7 +37,7 @@ function drawMap(){
  const tree=$('.tree'),content=$('#content'),map=$('#tree-map');if(!tree||view!=='tree'||search){map.hidden=true;return}
  const w=Math.max(tree.scrollWidth,content.clientWidth),h=Math.max(tree.scrollHeight,content.clientHeight),box=tree.getBoundingClientRect();
  const rects=[...tree.querySelectorAll('.person')].map(el=>{const r=el.getBoundingClientRect();return `<rect x="${r.left-box.left}" y="${r.top-box.top}" width="${r.width}" height="${r.height}" rx="4" fill="#adcab7"/>`}).join('');
- const screen=`<rect x="${content.scrollLeft}" y="${content.scrollTop}" width="${content.clientWidth}" height="${content.clientHeight}" fill="#356d4e" fill-opacity="0.13" stroke="#356d4e" stroke-width="${Math.max(w,h)/300}"/>`;
+ const screen=`<rect x="${content.scrollLeft}" y="${content.scrollTop}" width="${Math.min(content.clientWidth,w)}" height="${Math.min(content.clientHeight,h)}" rx="${Math.max(w,h)/200}" fill="#b8ddca" fill-opacity="0.55" stroke="#5b9878" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
  const svg=map.querySelector('svg');svg.setAttribute('viewBox',`0 0 ${w} ${h}`);svg.setAttribute('preserveAspectRatio','none');svg.innerHTML=rects+screen;map.hidden=false;
 }
 async function renderMatches(){
@@ -118,7 +118,13 @@ $('#archive-new').onclick=async()=>{
 };
 for(const mode of ['horizontal','vertical'])$('#view-'+mode).onclick=()=>{orientation=mode;$('#view-horizontal').classList.toggle('selected',mode==='horizontal');$('#view-vertical').classList.toggle('selected',mode==='vertical');render()};
 $('#content').addEventListener('scroll',drawMap);
-$('#tree-map').onclick=e=>{const tree=$('.tree');if(!tree)return;const rect=e.currentTarget.getBoundingClientRect(),content=$('#content');const w=Math.max(tree.scrollWidth,content.clientWidth),h=Math.max(tree.scrollHeight,content.clientHeight);content.scrollTo({left:(e.clientX-rect.left)/rect.width*w-content.clientWidth/2,top:(e.clientY-rect.top)/rect.height*h-content.clientHeight/2,behavior:'smooth'})};
+let mapDrag=null;
+function mapCoordinates(event,tree,content){const rect=event.currentTarget.getBoundingClientRect(),w=Math.max(tree.scrollWidth,content.clientWidth),h=Math.max(tree.scrollHeight,content.clientHeight);return {x:(event.clientX-rect.left)/rect.width*w,y:(event.clientY-rect.top)/rect.height*h,w,h}}
+function moveMapViewport(point,drag,content){content.scrollTo({left:Math.max(0,Math.min(point.w-content.clientWidth,point.x-drag.offsetX)),top:Math.max(0,Math.min(point.h-content.clientHeight,point.y-drag.offsetY)),behavior:'auto'})}
+$('#tree-map').onpointerdown=e=>{const tree=$('.tree'),content=$('#content');if(!tree||e.button!==0)return;e.preventDefault();const p=mapCoordinates(e,tree,content),inside=p.x>=content.scrollLeft&&p.x<=content.scrollLeft+content.clientWidth&&p.y>=content.scrollTop&&p.y<=content.scrollTop+content.clientHeight;mapDrag={pointerId:e.pointerId,offsetX:inside?p.x-content.scrollLeft:content.clientWidth/2,offsetY:inside?p.y-content.scrollTop:content.clientHeight/2};e.currentTarget.setPointerCapture(e.pointerId);e.currentTarget.classList.add('dragging');if(!inside)moveMapViewport(p,mapDrag,content)};
+$('#tree-map').onpointermove=e=>{const tree=$('.tree');if(!tree||!mapDrag||mapDrag.pointerId!==e.pointerId)return;moveMapViewport(mapCoordinates(e,tree,$('#content')),mapDrag,$('#content'))};
+function stopMapDrag(e){if(!mapDrag||mapDrag.pointerId!==e.pointerId)return;mapDrag=null;e.currentTarget.classList.remove('dragging')}
+$('#tree-map').onpointerup=stopMapDrag;$('#tree-map').onpointercancel=stopMapDrag;$('#tree-map').onlostpointercapture=stopMapDrag;
 $('#tree-map').onkeydown=e=>{const delta={ArrowLeft:[-150,0],ArrowRight:[150,0],ArrowUp:[0,-150],ArrowDown:[0,150]}[e.key];if(delta){e.preventDefault();$('#content').scrollBy({left:delta[0],top:delta[1],behavior:'smooth'})}};
 async function loadPhotos(personId){
  const archiveAtStart=activeArchiveId;try{const response=await fetch(archiveUrl('/api/photos',personId));const data=await response.json();if(!response.ok)throw Error(data.error);if(editing!==personId||activeArchiveId!==archiveAtStart)return;

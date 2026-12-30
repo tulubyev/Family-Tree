@@ -48,3 +48,23 @@ test('login password visibility toggles without changing its value',async()=>{
  button.onclick();assert.equal(input.type,'text');assert.equal(input.value,'secret');
  button.onclick();assert.equal(input.type,'password');assert.equal(input.value,'secret');
 });
+
+test('dragging the minimap moves the viewport with the pointer',async()=>{
+ const h=harness(async url=>url==='/api/archives'?json({archives:[{id:'1',name:'Дерево'}]}):json({revision:'0',people:[]}));await tick();await tick();
+ const tree=h.el('.tree'),content=h.el('#content'),map=h.el('#tree-map');
+ tree.scrollWidth=1000;tree.scrollHeight=800;content.clientWidth=200;content.clientHeight=150;content.scrollLeft=100;content.scrollTop=100;
+ content.scrollTo=value=>{content.scrollLeft=value.left;content.scrollTop=value.top};map.getBoundingClientRect=()=>({left:10,top:20,width:200,height:100});map.setPointerCapture=()=>{};
+ map.onpointerdown({button:0,pointerId:1,clientX:40,clientY:40,currentTarget:map,preventDefault(){}});
+ map.onpointermove({pointerId:1,clientX:60,clientY:50,currentTarget:map});
+ assert.equal(content.scrollLeft,200);assert.equal(content.scrollTop,180);
+ map.onpointerup({pointerId:1,currentTarget:map});
+ map.onpointermove({pointerId:1,clientX:90,clientY:70,currentTarget:map});
+ assert.equal(content.scrollLeft,200);assert.equal(content.scrollTop,180);
+});
+
+test('clicking the minimap outside the viewport centers and clamps movement',async()=>{
+ const h=harness(async url=>url==='/api/archives'?json({archives:[{id:'1',name:'Дерево'}]}):json({revision:'0',people:[]}));await tick();await tick();
+ const tree=h.el('.tree'),content=h.el('#content'),map=h.el('#tree-map');tree.scrollWidth=1000;tree.scrollHeight=800;content.clientWidth=200;content.clientHeight=150;content.scrollLeft=0;content.scrollTop=0;content.scrollTo=value=>{content.scrollLeft=value.left;content.scrollTop=value.top};map.getBoundingClientRect=()=>({left:0,top:0,width:200,height:100});map.setPointerCapture=()=>{};
+ map.onpointerdown({button:0,pointerId:1,clientX:200,clientY:100,currentTarget:map,preventDefault(){}});
+ assert.equal(content.scrollLeft,800);assert.equal(content.scrollTop,650);
+});
