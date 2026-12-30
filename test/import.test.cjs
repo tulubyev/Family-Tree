@@ -66,3 +66,33 @@ test('import rejects duplicate IDs and GEDCOM without people', () => {
   assert.throws(() => vm.runInContext('normalize([{id:"x"},{id:"x"}])', app));
   assert.throws(() => vm.runInContext('parseGedcom("0 HEAD\\n0 TRLR")', app));
 });
+
+test('GEDCOM imports unnamed records and structured names without losing their links', () => {
+  const app = loadApp();
+  app.input = `0 HEAD
+0 @I1@ INDI
+1 NAME
+2 GIVN Иван
+2 SURN Петров
+0 @I2@ INDI
+0 @I3@ INDI
+1 NAME Анна /Петрова/
+0 @F1@ FAM
+1 HUSB @I1@
+1 WIFE @I2@
+1 CHIL @I3@
+0 TRLR`;
+  const result = vm.runInContext('normalize(parseGedcom(input))', app);
+  assert.equal(result[0].name, 'Иван Петров');
+  assert.equal(result[1].name, 'Имя не указано');
+  assert.equal(result[2].father, '@I1@');
+  assert.equal(result[2].mother, '@I2@');
+  assert.doesNotThrow(() => require('../server/validation.cjs').validatePeople(JSON.parse(JSON.stringify(result))));
+});
+
+test('JSON import gives empty IDs and names usable values', () => {
+  const app=loadApp();
+  const result=vm.runInContext('normalize([{id:" ", name:"  "}])',app);
+  assert.ok(result[0].id.trim());
+  assert.equal(result[0].name,'Имя не указано');
+});

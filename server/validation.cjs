@@ -11,7 +11,9 @@ function validatePeople(data) {
       if (typeof val !== 'string' || val.length > limit || val.includes('\0')) throw Error('Неверное поле: ' + field);
       p[field] = val;
     }
-    if (!p.id.trim() || !p.name.trim() || ids.has(p.id)) throw Error('У каждого человека должны быть имя и уникальный идентификатор.');
+    if (!p.id.trim()) throw Error('У карточки отсутствует идентификатор.');
+    if (!p.name.trim()) throw Error('У карточки отсутствует имя.');
+    if (ids.has(p.id)) throw Error('В архиве есть повторяющиеся идентификаторы карточек.');
     ids.add(p.id);
     if ([p.father,p.mother,p.spouse].includes(p.id) || (p.father && p.father === p.mother)) throw Error('Некорректная родственная связь.');
     return p;
