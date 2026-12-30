@@ -119,3 +119,19 @@ test('long relationship routes stay in the exterior gutter in both orientations'
  assert.equal(vm.runInContext('relationshipPath({along:100,cross:80},{along:500,cross:200},150,450,20,false,true)',h.context),'M 100 80 L 150 80 L 150 20 L 450 20 L 450 200 L 500 200');
  assert.equal(vm.runInContext('relationshipPath({along:100,cross:80},{along:500,cross:200},150,450,20,true,true)',h.context),'M 80 100 L 80 150 L 20 150 L 20 450 L 200 450 L 200 500');
 });
+
+test('person panel shows family, photos and opens a relative',async()=>{
+ const calls=[];const data=[{id:'p',name:'Анна <Иванова>',birth:'1900',father:'f',spouse:'s',story:'Семейная история'}, {id:'f',name:'Отец'}, {id:'s',name:'Супруг'}, {id:'c',name:'Ребёнок',mother:'p'}];
+ const h=harness(async url=>{calls.push(String(url));if(url==='/api/archives')return json({archives:[{id:'1',name:'Дерево'}]});if(String(url).startsWith('/api/photos'))return json({photos:[{id:'22',is_cover:true}]});return json({revision:'0',people:data})});
+ await tick();await tick();vm.runInContext('showPersonPanel("p")',h.context);await tick();
+ assert.equal(h.el('#person-panel').hidden,false);const markup=h.el('#person-panel').innerHTML;
+ assert.ok(markup.includes('Анна &lt;Иванова&gt;'));assert.ok(markup.includes('Отец'));assert.ok(markup.includes('Супруг'));assert.ok(markup.includes('Ребёнок'));assert.ok(markup.includes('Семейная история'));assert.ok(h.el('#panel-photos').innerHTML.includes('photo=22'));assert.ok(calls.includes('/api/photos?archive=1&person=p'));
+ h.el('#person-panel').onclick({target:{closest(selector){return selector==='[data-panel-person]'?{dataset:{panelPerson:'c'}}:null}}});await tick();
+ assert.equal(vm.runInContext('panelPersonId',h.context),'c');assert.ok(h.el('#person-panel').innerHTML.includes('Ребёнок'));
+});
+
+test('late photo responses cannot overwrite another selected person or tree',async()=>{
+ let resolvePhotos;const h=harness(async url=>{if(url==='/api/archives')return json({archives:[{id:'1',name:'А'},{id:'2',name:'Б'}]});if(String(url).startsWith('/api/photos')&&String(url).includes('person=a'))return new Promise(resolve=>{resolvePhotos=resolve});if(String(url).startsWith('/api/photos'))return json({photos:[]});return json({revision:'0',people:[{id:'a',name:'Анна'},{id:'b',name:'Борис'}]})});
+ await tick();await tick();vm.runInContext('showPersonPanel("a"); showPersonPanel("b")',h.context);await tick();resolvePhotos(json({photos:[{id:'999'}]}));await tick();assert.ok(!h.el('#panel-photos').innerHTML.includes('999'));assert.equal(vm.runInContext('panelPersonId',h.context),'b');
+ await h.el('#archive-select').onchange({target:{value:'2'}});assert.equal(h.el('#person-panel').hidden,true);assert.equal(vm.runInContext('panelPersonId',h.context),null);
+});
