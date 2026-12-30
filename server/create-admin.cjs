@@ -9,7 +9,7 @@ const { hashPassword } = require('./security.cjs');
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const inserted = await client.query('INSERT INTO accounts(email,password_hash) VALUES ($1,$2) RETURNING id',[email,await hashPassword(password)]);
+    const inserted = await client.query('INSERT INTO accounts(email,password_hash,email_verified_at) VALUES ($1,$2,now()) RETURNING id',[email,await hashPassword(password)]);
     const archive = await client.query('INSERT INTO archives(name) VALUES ($1) RETURNING id',['Семейный архив']);
     await client.query('INSERT INTO archive_members(archive_id,account_id,role) VALUES($1,$2,$3)',[archive.rows[0].id,inserted.rows[0].id,'owner']);
     await client.query('COMMIT');

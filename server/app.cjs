@@ -8,6 +8,7 @@ const { validatePeople } = require('./validation.cjs');
 const { findMatches } = require('./matches.cjs');
 const { exportGedcom } = require('./gedcom.cjs');
 const { parseGedzip, makeGedzip, mimeFromBytes, ZIP_LIMIT } = require('./gedzip.cjs');
+const { createRegistration, normalizeEmail, normalizePhone } = require('./registration.cjs');
 
 const databaseUrl = process.env.DATABASE_URL;
 const siteOrigin = process.env.SITE_ORIGIN;
@@ -15,6 +16,7 @@ if (!databaseUrl || !siteOrigin) throw Error('DATABASE_URL and SITE_ORIGIN are r
 const parsedOrigin = new URL(siteOrigin);
 if (parsedOrigin.origin !== siteOrigin || (process.env.NODE_ENV === 'production' && parsedOrigin.protocol !== 'https:')) throw Error('SITE_ORIGIN must be an origin (HTTPS in production).');
 const pool = new Pool({ connectionString: databaseUrl, max: 5 });
+const registration=createRegistration({pool});
 const root = path.resolve(__dirname, '..');
 const assets = { '/': ['index.html','text/html; charset=utf-8'], '/index.html':['index.html','text/html; charset=utf-8'], '/style.css':['style.css','text/css; charset=utf-8'], '/app.js':['app.js','application/javascript; charset=utf-8'] };
 const loginAttempts = new Map();
@@ -51,13 +53,15 @@ async function account(req, archiveId = null) {
   const result = await pool.query(`SELECT s.account_id, m.archive_id, m.role FROM sessions s JOIN archive_members m ON m.account_id=s.account_id WHERE s.token_hash=$1 AND s.expires_at>now() AND ($2::bigint IS NULL OR m.archive_id=$2) ORDER BY m.archive_id LIMIT 1`,[tokenHash(raw),archiveId]);
   return result.rows[0] || null;
 }
-function limitLogin(req) {
-  const key = req.socket.remoteAddress || 'unknown'; const now=Date.now();
-  for (const [k,v] of loginAttempts) if (now-v.start > 15*60*1000) loginAttempts.delete(k);
-  let item = loginAttempts.get(key);
-  if (!item) { item={start:now,count:0}; loginAttempts.set(key,item); }
-  item.count++; return item.count <= 10;
+function loginKey(identifier){return require('node:crypto').createHash('sha256').update(identifier.toLowerCase().trim()).digest('hex')}
+function limitLogin(identifier) {
+  const key=loginKey(identifier);
+  const now=Date.now();for(const [k,v] of loginAttempts)if(now-v.start>15*60*1000)loginAttempts.delete(k);
+  let global=loginAttempts.get('global');if(!global){global={start:now,count:0};loginAttempts.set('global',global)}
+  let item=loginAttempts.get(key);if(!item){if(loginAttempts.size>=5000)return false;item={start:now,count:0};loginAttempts.set(key,item)}
+  global.count++;item.count++;return global.count<=300&&item.count<=10;
 }
+
 async function handler(req,res) {
   res.setHeader('X-Content-Type-Options','nosniff');
   res.setHeader('X-Frame-Options','DENY');
@@ -68,13 +72,24 @@ async function handler(req,res) {
   if (req.method==='GET' && url.pathname==='/api/health') {
     await pool.query('SELECT 1'); return respond(res,200,{status:'ok'});
   }
+  if(req.method==='GET' && url.pathname==='/api/registration/options')return respond(res,200,{email:registration.settings.email,phone:registration.settings.phone});
+  if(req.method==='POST' && url.pathname==='/api/registration/start'){
+    const result=await registration.start(await body(req),req.socket.remoteAddress);return respond(res,result.status,result.body);
+  }
+  if(req.method==='POST' && url.pathname==='/api/registration/verify'){
+    const result=await registration.verify(await body(req));return respond(res,result.status,result.body,result.session?{'Set-Cookie':cookieHeader(result.session,604800)}:{});
+  }
   if (req.method==='POST' && url.pathname==='/api/login') {
-    if (!limitLogin(req)) return respond(res,429,{error:'Слишком много попыток. Попробуйте через 15 минут.'});
     const data=await body(req);
-    if (typeof data?.email!=='string' || typeof data?.password!=='string' || data.email.length>254 || data.password.length>1024) return respond(res,400,{error:'Неверные данные.'});
-    const result=await pool.query('SELECT id,password_hash FROM accounts WHERE lower(email)=lower($1)',[data.email.trim()]);
+    const identifier=typeof data?.identifier==='string'?data.identifier:data?.email;
+    if (typeof identifier!=='string' || typeof data?.password!=='string' || identifier.length>254 || data.password.length>1024) return respond(res,400,{error:'Неверные данные.'});
+    const email=normalizeEmail(identifier),phone=normalizePhone(identifier);
+    if(!limitLogin(email||phone||identifier))return respond(res,429,{error:'Слишком много попыток. Попробуйте через 15 минут.'});
+    if(!email&&!phone)return respond(res,401,{error:'Неверные данные для входа.'});
+    const result=await pool.query('SELECT id,password_hash FROM accounts WHERE (lower(email)=$1 AND email_verified_at IS NOT NULL) OR (phone=$2 AND phone_verified_at IS NOT NULL)',[email,phone]);
     const user=result.rows[0];
-    if (!user || !(await verifyPassword(data.password,user.password_hash))) return respond(res,401,{error:'Неверная почта или пароль.'});
+    if (!user || !(await verifyPassword(data.password,user.password_hash))) return respond(res,401,{error:'Неверные данные для входа.'});
+    loginAttempts.delete(loginKey(email||phone));
     const raw=token();
     await pool.query("DELETE FROM sessions WHERE expires_at < now()");
     await pool.query("INSERT INTO sessions(token_hash,account_id,expires_at) VALUES($1,$2,now()+interval '7 days')",[tokenHash(raw),user.id]);
