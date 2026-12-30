@@ -91,3 +91,19 @@ test('all-tree mode requests pairwise comparison including trees other than the 
  await tick();await tick();await vm.runInContext('view="matches"; renderMatches()',h.context);assert.ok(h.el('#content').innerHTML.includes('Добавить ещё дерево'));assert.ok(h.el('#content').innerHTML.includes('Все мои деревья — попарно'));
  h.el('#match-target').value='all';await h.el('#match-run').onclick();assert.ok(calls.includes('/api/matches?archive=1&scope=all'));assert.ok(h.el('#match-results').innerHTML.includes('data-open-archive="2"'));assert.ok(h.el('#match-results').innerHTML.includes('data-open-archive="3"'));
 });
+
+test('branch highlighting includes descendants through either parent and handles cycles',async()=>{
+ const h=harness(async url=>url==='/api/archives'?json({archives:[{id:'1',name:'Дерево'}]}):json({revision:'0',people:[]}));await tick();await tick();
+ const result=vm.runInContext(`Array.from(descendants([{id:'a',father:'c'},{id:'b',mother:'a'},{id:'c',father:'b'},{id:'other',spouse:'a'}], 'a')).sort().join(',')`,h.context);
+ assert.equal(result,'a,b,c');
+});
+
+test('branch selection can be cleared and does not cross archives',async()=>{
+ const h=harness(async url=>url==='/api/archives'?json({archives:[{id:'1',name:'Первое'},{id:'2',name:'Второе'}]}):json({revision:'0',people:[{id:'a',name:'Предок'},{id:'b',name:'Потомок',father:'a'}]}));await tick();await tick();
+ vm.runInContext('branchMode=true; branchRoot="a"; branchArchive=activeArchiveId; render()',h.context);
+ assert.ok(h.el('#content').innerHTML.includes('branch-root'));assert.ok(h.el('#content').innerHTML.includes('branch-person'));assert.ok(h.el('#branch-status').textContent.includes('1'));
+ h.el('#branch-clear').onclick();assert.equal(vm.runInContext('branchRoot',h.context),null);
+ vm.runInContext('branchMode=true; branchRoot="a"; branchArchive=activeArchiveId',h.context);
+ await h.el('#archive-select').onchange({target:{value:'2'}});
+ assert.equal(vm.runInContext('branchRoot',h.context),null);assert.equal(vm.runInContext('branchMode',h.context),false);
+});
