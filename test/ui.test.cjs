@@ -107,3 +107,15 @@ test('branch selection can be cleared and does not cross archives',async()=>{
  await h.el('#archive-select').onchange({target:{value:'2'}});
  assert.equal(vm.runInContext('branchRoot',h.context),null);assert.equal(vm.runInContext('branchMode',h.context),false);
 });
+
+test('generation ordering brings parents and children into the same order',async()=>{
+ const h=harness(async url=>url==='/api/archives'?json({archives:[{id:'1',name:'Дерево'}]}):json({revision:'0',people:[]}));await tick();await tick();
+ const result=vm.runInContext(`(()=>{const people=[{id:'p1'},{id:'p2'},{id:'c2',father:'p2'},{id:'c1',father:'p1'}];const groups=[people.slice(0,2),people.slice(2)];orderGenerations(groups,people);return groups.map(g=>g.map(p=>p.id).join(',')).join('|')})()`,h.context);
+ assert.equal(result,'p1,p2|c1,c2');
+});
+
+test('long relationship routes stay in the exterior gutter in both orientations',async()=>{
+ const h=harness(async url=>url==='/api/archives'?json({archives:[{id:'1',name:'Дерево'}]}):json({revision:'0',people:[]}));await tick();await tick();
+ assert.equal(vm.runInContext('relationshipPath({along:100,cross:80},{along:500,cross:200},150,450,20,false,true)',h.context),'M 100 80 L 150 80 L 150 20 L 450 20 L 450 200 L 500 200');
+ assert.equal(vm.runInContext('relationshipPath({along:100,cross:80},{along:500,cross:200},150,450,20,true,true)',h.context),'M 80 100 L 80 150 L 20 150 L 20 450 L 200 450 L 200 500');
+});
