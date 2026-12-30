@@ -6,6 +6,8 @@ const { Pool } = require('pg');
 const { token, tokenHash, verifyPassword } = require('./security.cjs');
 const { validatePeople } = require('./validation.cjs');
 const { findMatches } = require('./matches.cjs');
+const { exportGedcom } = require('./gedcom.cjs');
+const { parseGedzip, makeGedzip, mimeFromBytes, ZIP_LIMIT } = require('./gedzip.cjs');
 
 const databaseUrl = process.env.DATABASE_URL;
 const siteOrigin = process.env.SITE_ORIGIN;
@@ -121,10 +123,7 @@ async function handler(req,res) {
         let content=null, mime=null;
         if(req.method==='POST'){
           content=await readBytes(req);mime=(req.headers['content-type']||'').split(';')[0].trim().toLowerCase();
-          const jpeg=content.length>=3&&content[0]===0xff&&content[1]===0xd8&&content[2]===0xff;
-          const png=content.length>=8&&content.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'));
-          const webp=content.length>=12&&content.toString('ascii',0,4)==='RIFF'&&content.toString('ascii',8,12)==='WEBP';
-          if(!(mime==='image/jpeg'&&jpeg||mime==='image/png'&&png||mime==='image/webp'&&webp))return respond(res,400,{error:'Выберите фотографию JPEG, PNG или WebP.'});
+          if(!mimeFromBytes(content)||mimeFromBytes(content)!==mime)return respond(res,400,{error:'Выберите фотографию JPEG, PNG или WebP.'});
         }
         const client=await pool.connect();
         try{
@@ -148,6 +147,43 @@ async function handler(req,res) {
           await client.query('COMMIT');return respond(res,200,{ok:true});
         }catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
       }
+    }
+    if(req.method==='GET' && ['/api/export/gedcom','/api/export/gedzip'].includes(url.pathname)){
+      const client=await pool.connect();
+      try{
+        await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        const people=await client.query("SELECT id,name,birth,death,birthplace AS place,story,COALESCE(father_id,'') AS father,COALESCE(mother_id,'') AS mother,COALESCE(spouse_id,'') AS spouse FROM people WHERE archive_id=$1 ORDER BY created_at,id",[user.archive_id]);
+        let output,mime,filename;
+        if(url.pathname==='/api/export/gedzip'){
+          const totals=await client.query('SELECT count(*)::int AS count,COALESCE(sum(octet_length(content)),0)::bigint AS bytes FROM person_photos WHERE archive_id=$1',[user.archive_id]);
+          if(Number(totals.rows[0].count)>4999||Number(totals.rows[0].bytes)>ZIP_LIMIT){await client.query('ROLLBACK');return respond(res,400,{error:'Архив содержит более 4999 фотографий или более 50 МБ медиа. Для полной копии используйте резервное копирование базы.'})}
+          const photos=await client.query('SELECT person_id,mime_type,content FROM person_photos WHERE archive_id=$1 ORDER BY person_id,is_cover DESC,id',[user.archive_id]);
+          try{output=makeGedzip(people.rows,photos.rows)}catch(e){await client.query('ROLLBACK');return respond(res,400,{error:e.message})}
+          mime='application/zip';filename='family-tree.gdz';
+        }else{
+          try{output=Buffer.from(exportGedcom(people.rows),'utf8')}catch(e){await client.query('ROLLBACK');return respond(res,400,{error:e.message})}
+          mime='text/plain; charset=utf-8';filename='family-tree.ged';
+        }
+        await client.query('COMMIT');res.writeHead(200,{'Content-Type':mime,'Content-Disposition':`attachment; filename="${filename}"`,'Cache-Control':'private, no-store'});return res.end(output);
+      }catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
+    }
+    if(req.method==='POST' && url.pathname==='/api/import/gedzip'){
+      if(user.role==='viewer')return respond(res,403,{error:'Нет прав на изменение архива.'});
+      const revision=url.searchParams.get('revision');if(!revision||!/^\d+$/.test(revision))return respond(res,400,{error:'Неверная версия архива.'});
+      const bytes=await readBytes(req,ZIP_LIMIT);let imported;
+      try{imported=await parseGedzip(bytes)}catch(e){return respond(res,400,{error:e.message||'Не удалось прочитать пакет.'})}
+      const client=await pool.connect();
+      try{
+        await client.query('BEGIN');const current=await client.query('SELECT revision FROM archives WHERE id=$1 FOR UPDATE',[user.archive_id]);
+        if(current.rows[0].revision!==revision){await client.query('ROLLBACK');return respond(res,409,{error:'Архив изменился в другой вкладке. Обновите страницу и повторите импорт.'})}
+        const existing=await client.query('SELECT 1 FROM person_photos WHERE archive_id=$1 LIMIT 1',[user.archive_id]);
+        if(existing.rowCount){await client.query('ROLLBACK');return respond(res,409,{error:'В дереве есть фотографии. Создайте новое дерево для импорта пакета.'})}
+        await client.query('DELETE FROM people WHERE archive_id=$1',[user.archive_id]);
+        for(const p of imported.people)await client.query('INSERT INTO people(archive_id,id,name,birth,death,birthplace,story,father_id,mother_id,spouse_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[user.archive_id,p.id,p.name,p.birth,p.death,p.place,p.story,p.father||null,p.mother||null,p.spouse||null]);
+        for(const p of imported.photos)await client.query('INSERT INTO person_photos(archive_id,person_id,mime_type,content,is_cover) VALUES($1,$2,$3,$4,$5)',[user.archive_id,p.person_id,p.mime_type,p.content,p.is_cover]);
+        const updated=await client.query('UPDATE archives SET revision=revision+1,updated_at=now() WHERE id=$1 RETURNING revision',[user.archive_id]);await client.query('COMMIT');
+        return respond(res,200,{revision:updated.rows[0].revision,people:imported.people.length,photos:imported.photos.length,ignoredFiles:imported.ignoredFiles});
+      }catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
     }
     if(req.method==='GET' && url.pathname==='/api/archive'){
       const client=await pool.connect();

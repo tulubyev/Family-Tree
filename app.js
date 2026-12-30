@@ -2,7 +2,7 @@
 const KEY='rodoslovnaya-v1';
 const $=s=>document.querySelector(s);
 let people=[]; let view='tree'; let editing=null; let search=''; let activeArchiveId=null; let orientation='horizontal'; let photoVersion=0;
-const serverMode=location.protocol !== 'file:'; let revision=null; let saveQueue=Promise.resolve(); let saveFailed=false; let pendingSaves=0;
+const serverMode=location.protocol !== 'file:'; let revision=null; let saveQueue=Promise.resolve(); let saveFailed=false; let pendingSaves=0; let importing=false;
 if(!serverMode) try {const saved=JSON.parse(localStorage.getItem(KEY)||'[]');if(Array.isArray(saved)) people=saved;} catch(e){console.error(e)}
 const id=()=>globalThis.crypto?.randomUUID?.()||'p'+Date.now()+Math.random().toString(36).slice(2);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -56,9 +56,47 @@ function normalize(list){if(!Array.isArray(list))throw Error('В файле не
 function parseGedcom(text){const lines=text.replace(/^\uFEFF/,'').split(/\r?\n/);const persons=new Map(),families=new Map();let record=null,section='',last='';for(const line of lines){const m=line.match(/^(\d+)\s+(?:(@[^@]+@)\s+)?([A-Za-z0-9_]+)(?:\s+(.*))?$/);if(!m)continue;const level=+m[1],ref=m[2],tag=m[3].toUpperCase(),val=m[4]||'';if(level===0){section='';last='';if(tag==='INDI'&&ref){record={id:ref,name:'',birth:'',death:'',place:'',story:'',father:'',mother:'',spouse:'',given:'',surname:''};persons.set(ref,record)}else if(tag==='FAM'&&ref){record={children:[]};families.set(ref,record)}else record=null;continue}if(!record)continue;if(record.children){if(level===1&&tag==='HUSB')record.husband=val;if(level===1&&tag==='WIFE')record.wife=val;if(level===1&&tag==='CHIL')record.children.push(val);continue}if(level===1){section=tag;last='';if(tag==='NAME')record.name=val.replace(/\//g,'').trim();if(tag==='NOTE'&&!val.startsWith('@')){record.story+=(record.story?'\n':'')+val;last='story'}}else if(level===2){if(section==='NAME'&&tag==='GIVN')record.given=val;if(section==='NAME'&&tag==='SURN')record.surname=val;if(tag==='DATE'&&section==='BIRT')record.birth=val;if(tag==='DATE'&&section==='DEAT')record.death=val;if(tag==='PLAC'&&section==='BIRT')record.place=val;if((tag==='CONT'||tag==='CONC')&&last==='story')record.story+=(tag==='CONT'?'\n':'')+val}}
 for(const fam of families.values()){const a=persons.get(fam.husband),b=persons.get(fam.wife);if(a&&b){if(!a.spouse)a.spouse=b.id;if(!b.spouse)b.spouse=a.id}for(const c of fam.children){const p=persons.get(c);if(p){p.father=fam.husband||'';p.mother=fam.wife||''}}}if(!persons.size)throw Error('В GEDCOM не найдены записи людей.');return [...persons.values()].map(p=>{if(!p.name.trim())p.name=[p.given,p.surname].filter(Boolean).join(' ').trim();delete p.given;delete p.surname;return p})}
 function parseCsv(s){const rows=[];let row=[],cell='',quoted=false;for(let i=0;i<s.length;i++){let c=s[i];if(c==='"'){if(quoted&&s[i+1]==='"'){cell+='"';i++}else quoted=!quoted}else if(c===','&&!quoted){row.push(cell);cell=''}else if((c==='\n'||c==='\r')&&!quoted){if(c==='\r'&&s[i+1]==='\n')i++;row.push(cell);if(row.some(x=>x.trim()))rows.push(row);row=[];cell=''}else cell+=c}if(quoted)throw Error('Незакрытые кавычки в CSV.');row.push(cell);if(row.some(x=>x.trim()))rows.push(row);if(!rows.length)throw Error('CSV пуст.');const headers=rows.shift().map(x=>x.replace(/^\uFEFF/,'').trim().toLowerCase());if(!headers.includes('name')&&!headers.includes('имя'))throw Error('CSV должен содержать столбец name или имя.');return rows.map(r=>{const o={};headers.forEach((h,i)=>o[({имя:'name',рождение:'birth',смерть:'death',место:'place',история:'story'}[h]||h)]=r[i]||'');return o})}
-$('#file').onchange=async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;try{const text=await file.text();let list;if(/\.(ged|gedcom)$/i.test(file.name))list=parseGedcom(text);else if(/\.json$/i.test(file.name)){const data=JSON.parse(text);list=Array.isArray(data)?data:data.people}else if(/\.csv$/i.test(file.name))list=parseCsv(text);else throw Error('Выберите файл GEDCOM, JSON или CSV.');if(people.some(p=>p.has_photo))throw Error('В текущем дереве есть фотографии. Создайте новое дерево для импорта, чтобы случайно не заменить связи с фотографиями.');const unnamed=Array.isArray(list)?list.filter(p=>!String(p?.name||'').trim()).length:0;list=normalize(list);if(people.length&&!confirm(`Импорт заменит текущий архив (${people.length} человек). Сначала скачайте его, если он нужен. Продолжить?`))return;people=list;save();render();toast(`Импортировано: ${people.length} человек${unnamed?`; без имени: ${unnamed}`:''}`)}catch(err){alert('Не удалось импортировать файл: '+err.message)}};
-$('#export').onclick=()=>{if(people.some(p=>p.has_photo)&&!confirm('JSON содержит данные дерева, но не фотографии. Фотографии хранятся на сервере и входят в резервную копию базы. Скачать JSON?'))return;const blob=new Blob([JSON.stringify({format:'rodoslovnaya',version:1,people},null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='семейный-архив.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
-$('#demo').onclick=()=>{if(people.length&&!confirm('Пример заменит текущий архив. Сначала скачайте его, если он нужен. Продолжить?'))return;people=[{id:'a',name:'Иван Соколов',birth:'1923',place:'Иркутск',story:'Любил рассказывать истории о семье.'},{id:'b',name:'Мария Соколова',birth:'1927',story:'Хранила семейные фотографии.'},{id:'c',name:'Елена Соколова',birth:'1952',father:'a',mother:'b',spouse:'d'},{id:'d',name:'Алексей Соколов',birth:'1950',spouse:'c'},{id:'e',name:'Анна Соколова',birth:'1980',father:'d',mother:'c'}];save();view='tree';render();toast('Открыт пример семейного древа')};window.addEventListener('resize',drawLines);window.addEventListener('beforeunload',event=>{if(serverMode&&(saveFailed||pendingSaves)){event.preventDefault();event.returnValue='';}});$('#retry-save').onclick=()=>save();
+$('#file').onchange=async e=>{
+ const file=e.target.files[0];e.target.value='';if(!file)return;
+ try{
+  if(people.some(p=>p.has_photo))throw Error('В текущем дереве есть фотографии. Создайте новое дерево для импорта, чтобы случайно не заменить связи с фотографиями.');
+  if(/\.(gdz|zip)$/i.test(file.name)){
+   if(!serverMode)throw Error('Импорт пакетов с фотографиями доступен после входа на сайт.');
+   if(file.size>50*1024*1024)throw Error('Пакет больше 50 МБ.');
+   await saveQueue;if(saveFailed)throw Error('Сначала скачайте или сохраните текущий архив.');
+   if(people.length&&!confirm(`Импорт заменит текущий архив (${people.length} человек). Сначала скачайте его, если он нужен. Продолжить?`))return;
+   if(!confirm('Пакет импортирует поддерживаемые данные и фотографии JPEG, PNG или WebP. Часть событий и источников из других программ может не перенестись. Сохраните исходный файл. Продолжить?'))return;
+   const pendingArchive=activeArchiveId;const params=new URLSearchParams({archive:pendingArchive,revision});
+   importing=true;$('#busy-dialog').showModal();
+   try{
+    const response=await fetch('/api/import/gedzip?'+params,{method:'POST',headers:{'Content-Type':'application/zip'},body:file});const result=await response.json();if(!response.ok)throw Error(result.error||'Ошибка импорта.');
+    try{const loaded=await loadArchive();if(!loaded)throw Error('Необходим повторный вход.')}catch(reloadError){saveFailed=true;$('#storage-status').classList.add('error');$('#storage-status').textContent='◌ Обновите страницу для просмотра архива';alert('Архив сохранён на сервере, но обновить страницу не удалось. Обновите страницу и войдите снова. Исходный пакет сохраните.');return}
+    alert(`Импортировано: ${result.people} человек, фотографий: ${result.photos}.`+(result.ignoredFiles?` Файлов без ссылки на карточки: ${result.ignoredFiles}. Сохраните исходный пакет.`:''));
+   }finally{importing=false;$('#busy-dialog').close()}
+   return;
+  }
+  const text=await file.text();let list;
+  if(/\.(ged|gedcom)$/i.test(file.name))list=parseGedcom(text);
+  else if(/\.json$/i.test(file.name)){const data=JSON.parse(text);list=Array.isArray(data)?data:data.people}
+  else if(/\.csv$/i.test(file.name))list=parseCsv(text);
+  else throw Error('Выберите GEDCOM, GEDZIP, JSON или CSV.');
+  const unnamed=Array.isArray(list)?list.filter(p=>!String(p?.name||'').trim()).length:0;list=normalize(list);
+  if(people.length&&!confirm(`Импорт заменит текущий архив (${people.length} человек). Сначала скачайте его, если он нужен. Продолжить?`))return;
+  people=list;save();render();toast(`Импортировано: ${people.length} человек${unnamed?`; без имени: ${unnamed}`:''}`);
+ }catch(err){alert('Не удалось импортировать файл: '+err.message)}
+};
+function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+$('#export').onclick=()=>$('#export-dialog').showModal();
+$('#export-close').onclick=()=>$('#export-dialog').close();
+$('#export-json').onclick=()=>{if(people.some(p=>p.has_photo)&&!confirm('JSON содержит данные дерева, но не фотографии. Фотографии хранятся на сервере и входят в резервную копию базы. Скачать JSON?'))return;download(new Blob([JSON.stringify({format:'rodoslovnaya',version:1,people},null,2)],{type:'application/json'}),'семейный-архив.json');$('#export-dialog').close()};
+async function exportServer(format){
+ if(!serverMode){alert('Экспорт GEDCOM доступен после входа на сайт.');return}
+ await saveQueue;if(saveFailed){alert('Сначала сохраните данные. Для несохранённых изменений используйте JSON.');return}
+ try{const response=await fetch(archiveUrl('/api/export/'+format));if(!response.ok){const data=await response.json();throw Error(data.error||'Ошибка экспорта.')}const blob=await response.blob();download(blob,format==='gedzip'?'семейное-древо.gdz':'семейное-древо.ged');$('#export-dialog').close()}catch(err){alert('Не удалось скачать файл: '+err.message)}
+}
+$('#export-ged').onclick=()=>exportServer('gedcom');$('#export-gdz').onclick=()=>exportServer('gedzip');
+$('#busy-dialog').oncancel=e=>e.preventDefault();
+$('#demo').onclick=()=>{if(people.length&&!confirm('Пример заменит текущий архив. Сначала скачайте его, если он нужен. Продолжить?'))return;people=[{id:'a',name:'Иван Соколов',birth:'1923',place:'Иркутск',story:'Любил рассказывать истории о семье.'},{id:'b',name:'Мария Соколова',birth:'1927',story:'Хранила семейные фотографии.'},{id:'c',name:'Елена Соколова',birth:'1952',father:'a',mother:'b',spouse:'d'},{id:'d',name:'Алексей Соколов',birth:'1950',spouse:'c'},{id:'e',name:'Анна Соколова',birth:'1980',father:'d',mother:'c'}];save();view='tree';render();toast('Открыт пример семейного древа')};window.addEventListener('resize',drawLines);window.addEventListener('beforeunload',event=>{if(serverMode&&(saveFailed||pendingSaves||importing)){event.preventDefault();event.returnValue='';}});$('#retry-save').onclick=()=>save();
 async function loadArchives(){
  const response=await fetch('/api/archives',{cache:'no-store'});
  if(response.status===401){$('#login').showModal();return false}
@@ -105,12 +143,13 @@ $('#photo-gallery').onclick=async e=>{
 if(!serverMode){$('#archive-select').hidden=true;$('#archive-new').hidden=true}
 async function loadArchive(){
  const response=await fetch(archiveUrl('/api/archive'),{cache:'no-store'});
- if(response.status===401){$('#login').showModal();return;}
+ if(response.status===401){$('#login').showModal();return false;}
  if(!response.ok)throw Error('Не удалось загрузить архив.');
  const data=await response.json();people=data.people;revision=data.revision;saveFailed=false;
  $('#storage-status').classList.remove('error');$('#storage-status').textContent='◌ Сохранено на сервере';$('#logout').hidden=false;
- document.body.classList.add('ready');render();
+ document.body.classList.add('ready');render();return true;
 }
+$('#password-toggle').onclick=()=>{const input=$('#login-password'),button=$('#password-toggle');const visible=input.type==='password';input.type=visible?'text':'password';button.setAttribute('aria-pressed',String(visible));button.setAttribute('aria-label',visible?'Скрыть пароль':'Показать пароль');button.title=visible?'Скрыть пароль':'Показать пароль';};
 $('#login-form').onsubmit=async e=>{
  e.preventDefault();const f=e.currentTarget;const button=f.querySelector('button[type="submit"]');button.disabled=true;$('#login-error').textContent='';
  try{const response=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:f.elements.email.value,password:f.elements.password.value})});const result=await response.json();if(!response.ok)throw Error(result.error);f.elements.password.value='';$('#login').close();await loadArchives();await loadArchive();}catch(err){$('#login-error').textContent=err.message||'Ошибка входа.';if(!$('#login').open)$('#login').showModal();}finally{button.disabled=false;}

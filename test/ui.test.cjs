@@ -41,3 +41,10 @@ test('a failed save can be retried without losing the current data',async()=>{
   assert.equal(vm.runInContext('people[0].name',h.context),'Тест');
   assert.equal(alerts.length,1);
 });
+
+test('login password visibility toggles without changing its value',async()=>{
+ const h=harness(async url=>url==='/api/archives'?json({},401):json({}));await tick();
+ const input=h.el('#login-password'),button=h.el('#password-toggle');input.type='password';input.value='secret';
+ button.onclick();assert.equal(input.type,'text');assert.equal(input.value,'secret');
+ button.onclick();assert.equal(input.type,'password');assert.equal(input.value,'secret');
+});
