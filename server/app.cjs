@@ -5,7 +5,7 @@ const path = require('node:path');
 const { Pool } = require('pg');
 const { token, tokenHash, verifyPassword } = require('./security.cjs');
 const { validatePeople } = require('./validation.cjs');
-const { findMatches } = require('./matches.cjs');
+const { findMatches, findAllMatches } = require('./matches.cjs');
 const { exportGedcom } = require('./gedcom.cjs');
 const { parseGedzip, makeGedzip, mimeFromBytes, ZIP_LIMIT } = require('./gedzip.cjs');
 const { createRegistration, normalizeEmail, normalizePhone } = require('./registration.cjs');
@@ -116,9 +116,14 @@ async function handler(req,res) {
     }
     if(req.method==='GET' && url.pathname==='/api/matches'){
       if(user.role!=='owner')return respond(res,403,{error:'Совпадения доступны владельцу дерева.'});
-      const other=url.searchParams.get('other');
+      const other=url.searchParams.get('other'),scope=url.searchParams.get('scope');
+      if(scope!==null&&scope!=='all')return respond(res,400,{error:'Неверный режим сравнения.'});
       if(other!==null&&(!/^[1-9][0-9]{0,17}$/.test(other)||other===String(user.archive_id)))return respond(res,400,{error:'Выберите другое дерево.'});
-      const current=await pool.query('SELECT id,name,birth FROM people WHERE archive_id=$1',[user.archive_id]);
+      if(scope==='all'){
+        const all=await pool.query("SELECT p.id,p.name,p.birth,a.id AS archive_id,a.name AS archive_name FROM archive_members m JOIN archives a ON a.id=m.archive_id JOIN people p ON p.archive_id=a.id WHERE m.account_id=$1 AND m.role='owner' ORDER BY a.id,p.id",[user.account_id]);
+        return respond(res,200,{...findAllMatches(all.rows),checked:all.rows.length});
+      }
+      const current=await pool.query('SELECT p.id,p.name,p.birth,a.id AS archive_id,a.name AS archive_name FROM people p JOIN archives a ON a.id=p.archive_id WHERE p.archive_id=$1',[user.archive_id]);
       const others=await pool.query("SELECT p.id,p.name,p.birth,a.id AS archive_id,a.name AS archive_name FROM archive_members m JOIN archives a ON a.id=m.archive_id JOIN people p ON p.archive_id=a.id WHERE m.account_id=$1 AND m.role='owner' AND a.id<>$2 AND ($3::bigint IS NULL OR a.id=$3) ORDER BY a.id,p.id",[user.account_id,user.archive_id,other]);
       return respond(res,200,{...findMatches(current.rows,others.rows),checked:current.rows.length});
     }
