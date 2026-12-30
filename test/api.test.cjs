@@ -108,3 +108,10 @@ test('matching filters by the chosen tree and only searches trees owned by the a
  assert.equal(r.status,200);const otherQuery=queries.find(([sql])=>sql.includes('JOIN people p'));assert.ok(otherQuery[0].includes("m.role='owner'"));assert.deepEqual(otherQuery[1],['11','2','3']);
  const same=await call('GET','/api/matches?archive=2&other=2',{headers:{cookie:'family_session='+('a'.repeat(64))}});assert.equal(same.status,400);
 });
+
+test('all-tree comparison loads only owned trees and finds matches outside the selected tree',async()=>{
+ const queries=[];pool.query=async(sql,args)=>{queries.push([sql,args]);if(sql.startsWith('SELECT s.account_id'))return {rows:[{account_id:'11',archive_id:'1',role:'owner'}]};return {rows:[{id:'a',name:'Иван',archive_id:'1'},{id:'b',name:'Анна',archive_id:'2'},{id:'c',name:'Анна',archive_id:'3'}]}};
+ const r=await call('GET','/api/matches?archive=1&scope=all',{headers:{cookie:'family_session='+('a'.repeat(64))}});
+ assert.equal(r.status,200);const payload=JSON.parse(r.body);assert.equal(payload.matches.length,1);assert.equal(payload.matches[0].person.archive_id,'2');assert.equal(payload.matches[0].other.archive_id,'3');
+ const q=queries.find(([sql])=>sql.includes('JOIN people p'));assert.ok(q[0].includes("m.role='owner'"));assert.deepEqual(q[1],['11']);
+});

@@ -81,6 +81,13 @@ test('comparison controls remain visible with one tree and explain how to add an
  const h=harness(async url=>url==='/api/archives'?json({archives:[{id:'1',name:'Текущее',role:'owner'}]}):json({revision:'0',people:[]}));
  await tick();await tick();await vm.runInContext('view="matches"; renderMatches()',h.context);
  assert.ok(h.el('#content').innerHTML.includes('Найти совпадения'));
- assert.ok(h.el('#content').innerHTML.includes('Создать ещё одно дерево'));
+ assert.ok(h.el('#content').innerHTML.includes('Добавить ещё дерево'));
  assert.ok(h.el('#content').innerHTML.includes('Импортировать файл в текущее дерево'));
+});
+
+test('all-tree mode requests pairwise comparison including trees other than the current one',async()=>{
+ const calls=[];
+ const h=harness(async url=>{calls.push(String(url));if(url==='/api/archives')return json({archives:[{id:'1',name:'А',role:'owner'},{id:'2',name:'Б',role:'owner'},{id:'3',name:'В',role:'owner'}]});if(String(url).startsWith('/api/matches'))return json({checked:3,truncated:false,matches:[{person:{id:'b',name:'Анна',archive_id:'2',archive_name:'Б'},other:{id:'c',name:'Анна',archive_id:'3',archive_name:'В'},sameYear:false,singleName:true}]});return json({revision:'0',people:[{id:'a',name:'Иван'}]})});
+ await tick();await tick();await vm.runInContext('view="matches"; renderMatches()',h.context);assert.ok(h.el('#content').innerHTML.includes('Добавить ещё дерево'));assert.ok(h.el('#content').innerHTML.includes('Все мои деревья — попарно'));
+ h.el('#match-target').value='all';await h.el('#match-run').onclick();assert.ok(calls.includes('/api/matches?archive=1&scope=all'));assert.ok(h.el('#match-results').innerHTML.includes('data-open-archive="2"'));assert.ok(h.el('#match-results').innerHTML.includes('data-open-archive="3"'));
 });

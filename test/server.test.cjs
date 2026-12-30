@@ -46,3 +46,9 @@ test('match limit reports truncation only when additional matches exist',()=>{
  assert.equal(findMatches(current,[{id:'b',name:'Анна'}],1).truncated,false);
  assert.equal(findMatches(current,[{id:'b',name:'Анна'},{id:'c',name:'Анна'}],1).truncated,true);
 });
+
+test('all-tree comparison finds a pair between second and third trees without same-tree matches',()=>{
+ const {findAllMatches}=require('../server/matches.cjs');
+ const people=[{id:'a',name:'Иван Петров',archive_id:'1',archive_name:'А'},{id:'b',name:'Анна Иванова',birth:'1900',archive_id:'2',archive_name:'Б'},{id:'b2',name:'Анна Иванова',birth:'1900',archive_id:'2',archive_name:'Б'},{id:'c',name:'Иванова Анна',birth:'1900',archive_id:'3',archive_name:'В'}];
+ const result=findAllMatches(people);assert.equal(result.matches.length,2);assert.ok(result.matches.every(m=>m.person.archive_id==='2'&&m.other.archive_id==='3'));assert.ok(result.matches.every(m=>m.sameYear));
+});

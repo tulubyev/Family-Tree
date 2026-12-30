@@ -36,6 +36,9 @@ test('PostgreSQL: registration, archive, photos and GEDZIP round trip', {skip:!t
     const copy=await call('GET',`/api/archive?archive=${target}`,{cookie});const contents=JSON.parse(copy.body);assert.equal(contents.people.length,3);const parent=contents.people.find(p=>p.name==='Иван Петров'),child=contents.people.find(p=>p.name==='Ребёнок');assert.ok(parent);assert.ok(child);assert.equal(parent.has_photo,true);assert.equal(child.father,parent.id);
     const photo=await call('GET',`/api/photo?archive=${target}&person=${encodeURIComponent(parent.id)}`,{cookie});assert.equal(photo.status,200);assert.deepEqual(photo.body,png);
     const matches=await call('GET',`/api/matches?archive=${archiveId}&other=${target}`,{cookie});assert.equal(matches.status,200);assert.equal(JSON.parse(matches.body).matches.length,3);
+    const thirdRes=await call('POST','/api/archives',{cookie,body:{name:'Третье'}});assert.equal(thirdRes.status,201);const third=JSON.parse(thirdRes.body).archive.id;
+    const thirdSave=await call('PUT',`/api/archive?archive=${third}`,{cookie,body:{revision:'0',people:[{id:'z',name:'Петров Иван',birth:'1900'}]}});assert.equal(thirdSave.status,200);
+    const all=await call('GET',`/api/matches?archive=${archiveId}&scope=all`,{cookie});assert.equal(all.status,200);const pairs=JSON.parse(all.body).matches;assert.equal(pairs.length,5);assert.ok(pairs.some(pair=>pair.person.archive_id===target&&pair.other.archive_id===third));
   }finally{
     await db.query('DELETE FROM registration_challenges WHERE contact=$1',[email]);
     if(accountId){await db.query('DELETE FROM archives WHERE id IN (SELECT archive_id FROM archive_members WHERE account_id=$1)',[accountId]);await db.query('DELETE FROM accounts WHERE id=$1',[accountId]);}
