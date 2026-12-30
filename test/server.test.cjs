@@ -35,3 +35,14 @@ test('matches are suggestions from exact normalized names and compatible birth y
   assert.equal(result.matches[0].sameYear,true);
   assert.equal(result.matches[1].sameYear,false);
 });
+
+test('matches names with reordered words and warns about a single name',()=>{
+ const {findMatches}=require('../server/matches.cjs');
+ const result=findMatches([{id:'a',name:'Иван Петров',birth:'1900'},{id:'b',name:'Анна'}],[{id:'c',name:'ПЕТРОВ Иван',birth:'1900'},{id:'d',name:'Анна',birth:''}]);
+ assert.equal(result.matches.length,2);assert.equal(result.matches[0].nameReordered,true);assert.equal(result.matches[1].singleName,true);
+});
+test('match limit reports truncation only when additional matches exist',()=>{
+ const {findMatches}=require('../server/matches.cjs');const current=[{id:'a',name:'Анна'}];
+ assert.equal(findMatches(current,[{id:'b',name:'Анна'}],1).truncated,false);
+ assert.equal(findMatches(current,[{id:'b',name:'Анна'},{id:'c',name:'Анна'}],1).truncated,true);
+});

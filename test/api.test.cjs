@@ -101,3 +101,10 @@ test('login accepts a verified phone account and never authenticates an unverifi
 test('registration availability is public but disabled when providers are not configured',async()=>{
   const r=await call('GET','/api/registration/options');assert.equal(r.status,200);assert.deepEqual(JSON.parse(r.body),{email:false,phone:false});
 });
+
+test('matching filters by the chosen tree and only searches trees owned by the account',async()=>{
+ const queries=[];pool.query=async(sql,args)=>{queries.push([sql,args]);if(sql.startsWith('SELECT s.account_id'))return {rows:[{account_id:'11',archive_id:'2',role:'owner'}]};if(sql.startsWith('SELECT id,name,birth'))return {rows:[]};return {rows:[]}};
+ const r=await call('GET','/api/matches?archive=2&other=3',{headers:{cookie:'family_session='+('a'.repeat(64))}});
+ assert.equal(r.status,200);const otherQuery=queries.find(([sql])=>sql.includes('JOIN people p'));assert.ok(otherQuery[0].includes("m.role='owner'"));assert.deepEqual(otherQuery[1],['11','2','3']);
+ const same=await call('GET','/api/matches?archive=2&other=2',{headers:{cookie:'family_session='+('a'.repeat(64))}});assert.equal(same.status,400);
+});
