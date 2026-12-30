@@ -8,7 +8,6 @@ services:
       PORT: 3000
     networks:
       - traefik-public
-      - family-db
     labels:
       - traefik.enable=true
       - traefik.docker.network=traefik-public
@@ -27,6 +26,3 @@ networks:
   traefik-public:
     external: true
     name: traefik-public
-  family-db:
-    external: true
-    name: ${FAMILY_DB_NETWORK:?Set FAMILY_DB_NETWORK in .env}
