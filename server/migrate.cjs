@@ -9,7 +9,7 @@ const { Pool } = require('pg');
   try {
     await client.query('SELECT pg_advisory_lock(763515830)');
     await client.query('CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())');
-    for (const name of ['001_initial.sql', '002_sessions.sql', '003_person_photos.sql']) {
+    for (const name of ['001_initial.sql', '002_sessions.sql', '003_person_photos.sql', '004_registration.sql']) {
       const existing = await client.query('SELECT 1 FROM schema_migrations WHERE name=$1',[name]);
       if (existing.rowCount) continue;
       const sql = await fs.readFile(path.join(__dirname,'..','db',name),'utf8');
@@ -17,5 +17,6 @@ const { Pool } = require('pg');
       await client.query('INSERT INTO schema_migrations(name) VALUES($1)',[name]);
       console.log('Применена миграция',name);
     }
-  } finally { await client.query('SELECT pg_advisory_unlock(763515830)');client.release();await pool.end(); }
+  } catch(e) { await client.query('ROLLBACK').catch(()=>{});throw e; }
+  finally { await client.query('SELECT pg_advisory_unlock(763515830)').catch(()=>{});client.release();await pool.end(); }
 })().catch(e=>{console.error('Ошибка миграции:',e.message);process.exitCode=1});

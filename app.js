@@ -99,7 +99,7 @@ $('#busy-dialog').oncancel=e=>e.preventDefault();
 $('#demo').onclick=()=>{if(people.length&&!confirm('Пример заменит текущий архив. Сначала скачайте его, если он нужен. Продолжить?'))return;people=[{id:'a',name:'Иван Соколов',birth:'1923',place:'Иркутск',story:'Любил рассказывать истории о семье.'},{id:'b',name:'Мария Соколова',birth:'1927',story:'Хранила семейные фотографии.'},{id:'c',name:'Елена Соколова',birth:'1952',father:'a',mother:'b',spouse:'d'},{id:'d',name:'Алексей Соколов',birth:'1950',spouse:'c'},{id:'e',name:'Анна Соколова',birth:'1980',father:'d',mother:'c'}];save();view='tree';render();toast('Открыт пример семейного древа')};window.addEventListener('resize',drawLines);window.addEventListener('beforeunload',event=>{if(serverMode&&(saveFailed||pendingSaves||importing)){event.preventDefault();event.returnValue='';}});$('#retry-save').onclick=()=>save();
 async function loadArchives(){
  const response=await fetch('/api/archives',{cache:'no-store'});
- if(response.status===401){$('#login').showModal();return false}
+ if(response.status===401){await refreshRegistrationOptions();$('#login').showModal();return false}
  if(!response.ok)throw Error('Не удалось загрузить список деревьев.');
  const data=await response.json();if(!data.archives.length)throw Error('В аккаунте нет доступного дерева.');
  if(!data.archives.some(a=>a.id===activeArchiveId))activeArchiveId=data.archives[0].id;
@@ -149,10 +149,40 @@ async function loadArchive(){
  $('#storage-status').classList.remove('error');$('#storage-status').textContent='◌ Сохранено на сервере';$('#logout').hidden=false;
  document.body.classList.add('ready');render();return true;
 }
+let registrationRequest=null;
+async function refreshRegistrationOptions(){
+ try{
+  const response=await fetch('/api/registration/options',{cache:'no-store'});if(!response.ok)throw Error();const options=await response.json();
+  const select=$('#registration-method');select.querySelector('option[value="email"]').disabled=!options.email;select.querySelector('option[value="phone"]').disabled=!options.phone;
+  if(options.email)select.value='email';else if(options.phone)select.value='phone';
+  $('#show-registration').disabled=!(options.email||options.phone);$('#registration-availability').textContent=options.email||options.phone?'':'Регистрация пока не подключена';
+ }catch{$('#show-registration').disabled=true;$('#registration-availability').textContent='Регистрация временно недоступна'}
+}
+function changeRegistrationMethod(){const phone=$('#registration-method').value==='phone';$('#registration-contact-label').textContent=phone?'Номер телефона':'Электронная почта';$('#registration-contact').placeholder=phone?'+7 900 000-00-00':'name@example.com';$('#registration-contact').autocomplete=phone?'tel':'email'}
+function registrationClose(){registrationRequest=null;$('#registration-form').reset();$('#registration-details').hidden=false;$('#registration-confirm').hidden=true;$('#registration-error').textContent='';$('#registration-dialog').close();$('#login').showModal()}
+$('#show-registration').onclick=()=>{const select=$('#registration-method');if(select.selectedOptions[0]?.disabled){const option=[...select.options].find(item=>!item.disabled);if(option)select.value=option.value}$('#login').close();changeRegistrationMethod();$('#registration-dialog').showModal()};
+$('#registration-close').onclick=registrationClose;$('#registration-dialog').oncancel=e=>{e.preventDefault();registrationClose()};$('#registration-method').onchange=changeRegistrationMethod;
+$('#registration-password-toggle').onclick=()=>{const input=$('#registration-password'),button=$('#registration-password-toggle');const visible=input.type==='password';input.type=visible?'text':'password';button.setAttribute('aria-pressed',String(visible));button.setAttribute('aria-label',visible?'Скрыть пароль':'Показать пароль');button.title=visible?'Скрыть пароль':'Показать пароль'};
+$('#registration-back').onclick=()=>{registrationRequest=null;$('#registration-details').hidden=false;$('#registration-confirm').hidden=true;$('#registration-error').textContent=''};
+$('#registration-form').onsubmit=e=>{e.preventDefault();if($('#registration-confirm').hidden)$('#registration-send').click();else $('#registration-verify').click()};
+$('#registration-send').onclick=async()=>{
+ const method=$('#registration-method').value,contact=$('#registration-contact'),password=$('#registration-password');
+ if(!contact.reportValidity()||!password.reportValidity())return;
+ const button=$('#registration-send');button.disabled=true;$('#registration-error').textContent='';
+ try{const response=await fetch('/api/registration/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method,contact:contact.value,password:password.value})});const data=await response.json();if(!response.ok)throw Error(data.error||'Не удалось отправить код.');registrationRequest=data.requestId;$('#registration-details').hidden=true;$('#registration-confirm').hidden=false;$('#registration-code').value='';$('#registration-code').focus()}
+ catch(e){$('#registration-error').textContent=e.message}finally{button.disabled=false}
+};
+$('#registration-verify').onclick=async()=>{
+ const code=$('#registration-code').value;if(!registrationRequest||!/^\d{6}$/.test(code)){$('#registration-error').textContent='Введите шестизначный код.';return}
+ const button=$('#registration-verify');button.disabled=true;$('#registration-error').textContent='';
+ try{const response=await fetch('/api/registration/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:registrationRequest,code})});const data=await response.json();if(!response.ok)throw Error(data.error||'Не удалось подтвердить код.');registrationRequest=null;$('#registration-password').value='';$('#registration-dialog').close();
+  try{await loadArchives();await loadArchive()}catch{alert('Аккаунт создан. Войдите с указанными данными.');$('#login').showModal()}
+ }catch(e){$('#registration-error').textContent=e.message}finally{button.disabled=false}
+};
 $('#password-toggle').onclick=()=>{const input=$('#login-password'),button=$('#password-toggle');const visible=input.type==='password';input.type=visible?'text':'password';button.setAttribute('aria-pressed',String(visible));button.setAttribute('aria-label',visible?'Скрыть пароль':'Показать пароль');button.title=visible?'Скрыть пароль':'Показать пароль';};
 $('#login-form').onsubmit=async e=>{
  e.preventDefault();const f=e.currentTarget;const button=f.querySelector('button[type="submit"]');button.disabled=true;$('#login-error').textContent='';
- try{const response=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:f.elements.email.value,password:f.elements.password.value})});const result=await response.json();if(!response.ok)throw Error(result.error);f.elements.password.value='';$('#login').close();await loadArchives();await loadArchive();}catch(err){$('#login-error').textContent=err.message||'Ошибка входа.';if(!$('#login').open)$('#login').showModal();}finally{button.disabled=false;}
+ try{const response=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identifier:f.elements.identifier.value,password:f.elements.password.value})});const result=await response.json();if(!response.ok)throw Error(result.error);f.elements.password.value='';$('#login').close();await loadArchives();await loadArchive();}catch(err){$('#login-error').textContent=err.message||'Ошибка входа.';if(!$('#login').open)$('#login').showModal();}finally{button.disabled=false;}
 };
 $('#logout').onclick=async()=>{await saveQueue;if(saveFailed){alert('Сначала скачайте несохранённый архив.');return;}try{const response=await fetch('/api/logout',{method:'POST'});if(!response.ok)throw Error();location.reload()}catch{alert('Не удалось выйти. Попробуйте ещё раз.')}};
 if(serverMode){loadArchives().then(ok=>ok&&loadArchive()).catch(()=>{$('#login').showModal();$('#login-error').textContent='Сервер недоступен. Обновите страницу позднее.';});}else{document.body.classList.add('ready');render();}

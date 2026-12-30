@@ -91,3 +91,13 @@ test('failed photo insertion rolls the GEDZIP transaction back',async()=>{
   pool.connect=async()=>({async query(q){queries.push(q);if(q.startsWith('SELECT revision'))return {rows:[{revision:'1'}]};if(q.startsWith('SELECT 1 FROM person_photos'))return {rowCount:0};if(q.startsWith('INSERT INTO person_photos'))throw Error('test failure');return {rows:[],rowCount:1}},release(){}});
   await assert.rejects(call('POST','/api/import/gedzip?archive=2&revision=1',{headers:{origin:'https://you-family.ru',cookie:'family_session='+('a'.repeat(64))},raw:zip}));assert.equal(queries.at(-1),'ROLLBACK');
 });
+
+test('login accepts a verified phone account and never authenticates an unverified contact',async()=>{
+  const {hashPassword}=require('../server/security.cjs');const hash=await hashPassword('safe password here');let queryText='';
+  pool.query=async(sql,args)=>{if(sql.startsWith('SELECT id,password_hash FROM accounts')){queryText=sql;assert.equal(args[1],'+79001234567');return {rows:[{id:'4',password_hash:hash}]}}return {rows:[],rowCount:1}};
+  const r=await call('POST','/api/login',{headers:{origin:'https://you-family.ru'},body:{identifier:'8 (900) 123-45-67',password:'safe password here'}});
+  assert.equal(r.status,200);assert.ok(queryText.includes('phone_verified_at IS NOT NULL'));assert.match(r.headers['Set-Cookie'],/HttpOnly/);
+});
+test('registration availability is public but disabled when providers are not configured',async()=>{
+  const r=await call('GET','/api/registration/options');assert.equal(r.status,200);assert.deepEqual(JSON.parse(r.body),{email:false,phone:false});
+});
