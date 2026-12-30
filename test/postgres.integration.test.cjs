@@ -33,8 +33,8 @@ test('PostgreSQL: registration, archive, photos and GEDZIP round trip', {skip:!t
     const exportResult=await call('GET',`/api/export/gedzip?archive=${archiveId}`,{cookie});assert.equal(exportResult.status,200);assert.ok(Buffer.isBuffer(exportResult.body));
     const newTree=await call('POST','/api/archives',{cookie,body:{name:'Копия'}});assert.equal(newTree.status,201);const target=JSON.parse(newTree.body).archive.id;
     const imported=await call('POST',`/api/import/gedzip?archive=${target}&revision=0`,{cookie,raw:exportResult.body,type:'application/zip'});assert.equal(imported.status,200);assert.equal(JSON.parse(imported.body).photos,1);
-    const copy=await call('GET',`/api/archive?archive=${target}`,{cookie});const contents=JSON.parse(copy.body);assert.equal(contents.people.length,3);assert.equal(contents.people[0].name,'Иван Петров');assert.equal(contents.people[0].has_photo,true);assert.equal(contents.people[2].father,contents.people[0].id);
-    const photo=await call('GET',`/api/photo?archive=${target}&person=${encodeURIComponent(contents.people[0].id)}`,{cookie});assert.equal(photo.status,200);assert.deepEqual(photo.body,png);
+    const copy=await call('GET',`/api/archive?archive=${target}`,{cookie});const contents=JSON.parse(copy.body);assert.equal(contents.people.length,3);const parent=contents.people.find(p=>p.name==='Иван Петров'),child=contents.people.find(p=>p.name==='Ребёнок');assert.ok(parent);assert.ok(child);assert.equal(parent.has_photo,true);assert.equal(child.father,parent.id);
+    const photo=await call('GET',`/api/photo?archive=${target}&person=${encodeURIComponent(parent.id)}`,{cookie});assert.equal(photo.status,200);assert.deepEqual(photo.body,png);
   }finally{
     await db.query('DELETE FROM registration_challenges WHERE contact=$1',[email]);
     if(accountId){await db.query('DELETE FROM archives WHERE id IN (SELECT archive_id FROM archive_members WHERE account_id=$1)',[accountId]);await db.query('DELETE FROM accounts WHERE id=$1',[accountId]);}
