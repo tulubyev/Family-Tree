@@ -25,3 +25,13 @@ test('server validates relations and rejects cycles and dangling references', ()
 test('shared ancestors do not produce a false cycle', () => {
   assert.equal(validatePeople([{id:'g',name:'Г'},{id:'p1',name:'П1',father:'g'},{id:'p2',name:'П2',father:'g'},{id:'c',name:'Р',father:'p1',mother:'p2'}]).length,4);
 });
+
+test('matches are suggestions from exact normalized names and compatible birth years', () => {
+  const { findMatches }=require('../server/matches.cjs');
+  const current=[{id:'a',name:'Ёлкин Иван',birth:'12 MAY 1900'},{id:'empty',name:'Имя не указано'}];
+  const others=[{id:'b',name:'елкин, Иван',birth:'1900',archive_id:'2',archive_name:'Другая ветвь'},{id:'c',name:'Елкин Иван',birth:'1901'},{id:'d',name:'ЕЛКИН ИВАН',birth:''},{id:'x',name:'Имя не указано'}];
+  const result=findMatches(current,others);
+  assert.equal(result.matches.length,2);
+  assert.equal(result.matches[0].sameYear,true);
+  assert.equal(result.matches[1].sameYear,false);
+});

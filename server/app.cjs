@@ -5,6 +5,7 @@ const path = require('node:path');
 const { Pool } = require('pg');
 const { token, tokenHash, verifyPassword } = require('./security.cjs');
 const { validatePeople } = require('./validation.cjs');
+const { findMatches } = require('./matches.cjs');
 
 const databaseUrl = process.env.DATABASE_URL;
 const siteOrigin = process.env.SITE_ORIGIN;
@@ -29,19 +30,23 @@ function cookie(req) {
 function cookieHeader(value, maxAge) {
   return `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${parsedOrigin.protocol === 'https:' ? '; Secure' : ''}`;
 }
-async function body(req) {
+async function readBytes(req, limit = 5 * 1024 * 1024) {
   let size = 0; const chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 5 * 1024 * 1024) { const e = Error('Файл слишком большой.'); e.status=413; throw e; }
+    if (size > limit) { const e = Error('Файл слишком большой.'); e.status=413; throw e; }
     chunks.push(chunk);
   }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  return Buffer.concat(chunks);
+}
+async function body(req) {
+  const data = await readBytes(req);
+  try { return JSON.parse(data.toString('utf8')); }
   catch { const e=Error('Некорректный JSON.');e.status=400;throw e; }
 }
-async function account(req) {
+async function account(req, archiveId = null) {
   const raw = cookie(req); if (!raw) return null;
-  const result = await pool.query(`SELECT s.account_id, m.archive_id, m.role FROM sessions s JOIN archive_members m ON m.account_id=s.account_id WHERE s.token_hash=$1 AND s.expires_at>now() ORDER BY m.archive_id LIMIT 1`,[tokenHash(raw)]);
+  const result = await pool.query(`SELECT s.account_id, m.archive_id, m.role FROM sessions s JOIN archive_members m ON m.account_id=s.account_id WHERE s.token_hash=$1 AND s.expires_at>now() AND ($2::bigint IS NULL OR m.archive_id=$2) ORDER BY m.archive_id LIMIT 1`,[tokenHash(raw),archiveId]);
   return result.rows[0] || null;
 }
 function limitLogin(req) {
@@ -78,13 +83,78 @@ async function handler(req,res) {
     return respond(res,200,{ok:true},{'Set-Cookie':cookieHeader('',0)});
   }
   if (url.pathname.startsWith('/api/')) {
-    const user=await account(req); if(!user)return respond(res,401,{error:'Войдите в архив.'});
+    const archiveId=url.searchParams.get('archive');
+    if(archiveId!==null && (!/^[1-9][0-9]{0,17}$/.test(archiveId)))return respond(res,400,{error:'Неверный архив.'});
+    const user=await account(req,archiveId); if(!user)return respond(res,401,{error:'Нет доступа к архиву или сеанс закончился.'});
+    if(req.method==='GET' && url.pathname==='/api/archives'){
+      const rows=await pool.query('SELECT a.id,a.name,m.role FROM archive_members m JOIN archives a ON a.id=m.archive_id WHERE m.account_id=$1 ORDER BY a.id',[user.account_id]);
+      return respond(res,200,{archives:rows.rows});
+    }
+    if(req.method==='POST' && url.pathname==='/api/archives'){
+      const data=await body(req); const name=typeof data?.name==='string'?data.name.trim():'';
+      if(!name||name.length>120)return respond(res,400,{error:'Введите название дерева (до 120 символов).'});
+      const client=await pool.connect();
+      try{await client.query('BEGIN');const a=await client.query('INSERT INTO archives(name) VALUES($1) RETURNING id,name',[name]);await client.query("INSERT INTO archive_members(archive_id,account_id,role) VALUES($1,$2,'owner')",[a.rows[0].id,user.account_id]);await client.query('COMMIT');return respond(res,201,{archive:{...a.rows[0],role:'owner'}})}
+      catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
+    }
+    if(req.method==='GET' && url.pathname==='/api/matches'){
+      if(user.role!=='owner')return respond(res,403,{error:'Совпадения доступны владельцу дерева.'});
+      const current=await pool.query('SELECT id,name,birth FROM people WHERE archive_id=$1',[user.archive_id]);
+      const others=await pool.query("SELECT p.id,p.name,p.birth,a.id AS archive_id,a.name AS archive_name FROM archive_members m JOIN archives a ON a.id=m.archive_id JOIN people p ON p.archive_id=a.id WHERE m.account_id=$1 AND m.role='owner' AND a.id<>$2 ORDER BY a.id,p.id",[user.account_id,user.archive_id]);
+      return respond(res,200,findMatches(current.rows,others.rows));
+    }
+    if(url.pathname==='/api/photos' || url.pathname==='/api/photo'){
+      const personId=url.searchParams.get('person');const photoId=url.searchParams.get('photo');
+      if(!personId || personId.length>200 || personId.includes('\0'))return respond(res,400,{error:'Неверная карточка.'});
+      if(photoId!==null&&!/^[1-9][0-9]{0,17}$/.test(photoId))return respond(res,400,{error:'Неверная фотография.'});
+      if(req.method==='GET' && url.pathname==='/api/photos'){
+        const photos=await pool.query('SELECT id,is_cover FROM person_photos WHERE archive_id=$1 AND person_id=$2 ORDER BY id',[user.archive_id,personId]);
+        return respond(res,200,{photos:photos.rows});
+      }
+      if(req.method==='GET' && url.pathname==='/api/photo'){
+        const photo=await pool.query('SELECT mime_type,content FROM person_photos WHERE archive_id=$1 AND person_id=$2 AND (($3::bigint IS NULL AND is_cover) OR id=$3)',[user.archive_id,personId,photoId]);
+        if(!photo.rowCount)return respond(res,404,{error:'Фотография не найдена.'});
+        res.writeHead(200,{'Content-Type':photo.rows[0].mime_type,'Cache-Control':'private, no-store'});return res.end(photo.rows[0].content);
+      }
+      if(user.role==='viewer')return respond(res,403,{error:'Нет прав на изменение архива.'});
+      if((req.method==='POST' && url.pathname==='/api/photos')||(['PATCH','DELETE'].includes(req.method)&&url.pathname==='/api/photo'&&photoId)){
+        let content=null, mime=null;
+        if(req.method==='POST'){
+          content=await readBytes(req);mime=(req.headers['content-type']||'').split(';')[0].trim().toLowerCase();
+          const jpeg=content.length>=3&&content[0]===0xff&&content[1]===0xd8&&content[2]===0xff;
+          const png=content.length>=8&&content.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'));
+          const webp=content.length>=12&&content.toString('ascii',0,4)==='RIFF'&&content.toString('ascii',8,12)==='WEBP';
+          if(!(mime==='image/jpeg'&&jpeg||mime==='image/png'&&png||mime==='image/webp'&&webp))return respond(res,400,{error:'Выберите фотографию JPEG, PNG или WebP.'});
+        }
+        const client=await pool.connect();
+        try{
+          await client.query('BEGIN');await client.query('SELECT id FROM archives WHERE id=$1 FOR UPDATE',[user.archive_id]);
+          const exists=await client.query('SELECT 1 FROM people WHERE archive_id=$1 AND id=$2',[user.archive_id,personId]);
+          if(!exists.rowCount){await client.query('ROLLBACK');return respond(res,404,{error:'Сначала сохраните карточку.'})}
+          if(req.method==='POST'){
+            const existing=await client.query('SELECT count(*)::int AS count FROM person_photos WHERE archive_id=$1 AND person_id=$2',[user.archive_id,personId]);
+            if(existing.rows[0].count>=20){await client.query('ROLLBACK');return respond(res,400,{error:'В карточке может быть не более 20 фотографий.'})}
+            await client.query('INSERT INTO person_photos(archive_id,person_id,mime_type,content,is_cover) VALUES($1,$2,$3,$4,$5)',[user.archive_id,personId,mime,content,existing.rows[0].count===0]);
+          }else if(req.method==='PATCH'){
+            const selected=await client.query('SELECT 1 FROM person_photos WHERE archive_id=$1 AND person_id=$2 AND id=$3',[user.archive_id,personId,photoId]);
+            if(!selected.rowCount){await client.query('ROLLBACK');return respond(res,404,{error:'Фотография не найдена.'})}
+            await client.query('UPDATE person_photos SET is_cover=false WHERE archive_id=$1 AND person_id=$2 AND is_cover',[user.archive_id,personId]);
+            await client.query('UPDATE person_photos SET is_cover=true WHERE archive_id=$1 AND person_id=$2 AND id=$3',[user.archive_id,personId,photoId]);
+          }else{
+            const deleted=await client.query('DELETE FROM person_photos WHERE archive_id=$1 AND person_id=$2 AND id=$3 RETURNING is_cover',[user.archive_id,personId,photoId]);
+            if(!deleted.rowCount){await client.query('ROLLBACK');return respond(res,404,{error:'Фотография не найдена.'})}
+            if(deleted.rows[0].is_cover)await client.query('UPDATE person_photos SET is_cover=true WHERE id=(SELECT id FROM person_photos WHERE archive_id=$1 AND person_id=$2 ORDER BY id LIMIT 1)',[user.archive_id,personId]);
+          }
+          await client.query('COMMIT');return respond(res,200,{ok:true});
+        }catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
+      }
+    }
     if(req.method==='GET' && url.pathname==='/api/archive'){
       const client=await pool.connect();
       try {
         await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
         const a=await client.query('SELECT revision FROM archives WHERE id=$1',[user.archive_id]);
-        const p=await client.query("SELECT id,name,birth,death,birthplace AS place,story,COALESCE(father_id,'') AS father,COALESCE(mother_id,'') AS mother,COALESCE(spouse_id,'') AS spouse FROM people WHERE archive_id=$1 ORDER BY created_at,id",[user.archive_id]);
+        const p=await client.query("SELECT p.id,p.name,p.birth,p.death,p.birthplace AS place,p.story,COALESCE(p.father_id,'') AS father,COALESCE(p.mother_id,'') AS mother,COALESCE(p.spouse_id,'') AS spouse,EXISTS(SELECT 1 FROM person_photos ph WHERE ph.archive_id=p.archive_id AND ph.person_id=p.id) AS has_photo FROM people p WHERE p.archive_id=$1 ORDER BY p.created_at,p.id",[user.archive_id]);
         await client.query('COMMIT');
         return respond(res,200,{revision:a.rows[0].revision,people:p.rows});
       } catch(e) {await client.query('ROLLBACK');throw e;} finally {client.release()}
@@ -101,6 +171,7 @@ async function handler(req,res) {
         if(current.rows[0].revision!==data.revision){await client.query('ROLLBACK');return respond(res,409,{error:'Архив изменился в другой вкладке. Скачайте свои изменения и обновите страницу.'})}
         await client.query('DELETE FROM people WHERE archive_id=$1',[user.archive_id]);
         for(const p of list) await client.query('INSERT INTO people(archive_id,id,name,birth,death,birthplace,story,father_id,mother_id,spouse_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[user.archive_id,p.id,p.name,p.birth,p.death,p.place,p.story,p.father||null,p.mother||null,p.spouse||null]);
+        await client.query('DELETE FROM person_photos ph WHERE ph.archive_id=$1 AND NOT EXISTS (SELECT 1 FROM people p WHERE p.archive_id=ph.archive_id AND p.id=ph.person_id)',[user.archive_id]);
         const updated=await client.query('UPDATE archives SET revision=revision+1,updated_at=now() WHERE id=$1 RETURNING revision',[user.archive_id]);
         await client.query('COMMIT');return respond(res,200,{revision:updated.rows[0].revision});
       } catch(e) {await client.query('ROLLBACK');throw e;} finally {client.release()}
