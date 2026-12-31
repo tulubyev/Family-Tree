@@ -39,6 +39,13 @@ test('PostgreSQL: registration, archive, photos and GEDZIP round trip', {skip:!t
     const thirdRes=await call('POST','/api/archives',{cookie,body:{name:'Третье'}});assert.equal(thirdRes.status,201);const third=JSON.parse(thirdRes.body).archive.id;
     const thirdSave=await call('PUT',`/api/archive?archive=${third}`,{cookie,body:{revision:'0',people:[{id:'z',name:'Петров Иван',birth:'1900'}]}});assert.equal(thirdSave.status,200);
     const all=await call('GET',`/api/matches?archive=${archiveId}&scope=all`,{cookie});assert.equal(all.status,200);const pairs=JSON.parse(all.body).matches;assert.equal(pairs.length,5);assert.ok(pairs.some(pair=>pair.person.archive_id===target&&pair.other.archive_id===third));
+    const removed=await call('DELETE',`/api/archives?archive=${target}`,{cookie});assert.equal(removed.status,200);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM people WHERE archive_id=$1',[target])).rows[0].n,0);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM person_photos WHERE archive_id=$1',[target])).rows[0].n,0);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM people WHERE archive_id=$1',[archiveId])).rows[0].n,3);
+    assert.equal((await call('DELETE',`/api/archives?archive=${third}`,{cookie})).status,200);
+    assert.equal((await call('DELETE',`/api/archives?archive=${archiveId}`,{cookie})).status,409);
+
   }finally{
     await db.query('DELETE FROM registration_challenges WHERE contact=$1',[email]);
     if(accountId){await db.query('DELETE FROM archives WHERE id IN (SELECT archive_id FROM archive_members WHERE account_id=$1)',[accountId]);await db.query('DELETE FROM accounts WHERE id=$1',[accountId]);}

@@ -135,3 +135,31 @@ test('late photo responses cannot overwrite another selected person or tree',asy
  await tick();await tick();vm.runInContext('showPersonPanel("a"); showPersonPanel("b")',h.context);await tick();resolvePhotos(json({photos:[{id:'999'}]}));await tick();assert.ok(!h.el('#panel-photos').innerHTML.includes('999'));assert.equal(vm.runInContext('panelPersonId',h.context),'b');
  await h.el('#archive-select').onchange({target:{value:'2'}});assert.equal(h.el('#person-panel').hidden,true);assert.equal(vm.runInContext('panelPersonId',h.context),null);
 });
+
+test('generation levels align co-parents and spouses while keeping parents above children',async()=>{
+ const h=harness(async url=>url==='/api/archives'?json({archives:[{id:'1',name:'Дерево'}]}):json({revision:'0',people:[]}));await tick();await tick();
+ const result=vm.runInContext(`(()=>{const levels=generationLevels([{id:'grand'},{id:'parent',father:'grand',spouse:'partner'},{id:'partner',spouse:'parent'},{id:'child',father:'parent',mother:'partner'},{id:'sibling',father:'parent'}]);return ['grand','parent','partner','child','sibling'].map(id=>levels.get(id)).join(',')})()`,h.context);
+ assert.equal(result,'0,1,1,2,2');
+ const conflicting=vm.runInContext(`(()=>{const levels=generationLevels([{id:'a',spouse:'b'},{id:'b',father:'a',spouse:'a'}]);return [levels.get('a'),levels.get('b')].join(',')})()`,h.context);assert.equal(conflicting,'0,1');
+});
+
+test('show on tree closes the panel, exits highlight mode and selects the card',async()=>{
+ const h=harness(async url=>url==='/api/archives'?json({archives:[{id:'1',name:'Дерево'}]}):String(url).startsWith('/api/photos')?json({photos:[]}):json({revision:'0',people:[{id:'p',name:'Человек'}]}));await tick();await tick();
+ const frames=[];h.context.requestAnimationFrame=fn=>frames.push(fn);let selected=false,scrolled=false;
+ const card={dataset:{id:'p'},classList:{add(c){if(c==='person-selected')selected=true},remove(){},toggle(){}},scrollIntoView(){scrolled=true}};
+ h.context.document.querySelectorAll=selector=>selector==='#content .person'?[card]:[];
+ vm.runInContext('view="people"; branchMode=true; showPersonPanel("p")',h.context);
+ h.el('#person-panel').onclick({target:{closest(selector){return selector==='[data-panel-locate]'?{}:null}}});
+ assert.equal(h.el('#person-panel').hidden,true);assert.equal(vm.runInContext('view',h.context),'tree');assert.equal(vm.runInContext('branchMode',h.context),false);frames.at(-1)();assert.equal(selected,true);assert.equal(scrolled,true);
+});
+
+test('clearing comparison ignores an outstanding search response',async()=>{
+ let finishSearch;const h=harness(async url=>{if(url==='/api/archives')return json({archives:[{id:'1',name:'А',role:'owner'},{id:'2',name:'Б',role:'owner'}]});if(String(url).startsWith('/api/matches'))return new Promise(resolve=>{finishSearch=resolve});return json({revision:'0',people:[{id:'p',name:'Тест'}]})});
+ await tick();await tick();await vm.runInContext('view="matches"; renderMatches()',h.context);h.el('#match-target').value='all';const running=h.el('#match-run').onclick();await tick();h.el('#match-clear').onclick();finishSearch(json({matches:[{person:{name:'А'},other:{name:'А'}}]}));await running;assert.equal(h.el('#match-results').innerHTML,'');assert.equal(h.el('#match-run').disabled,false);
+});
+
+test('delete requires matching tree name and switches to remaining archive on success',async()=>{
+ let deleted=false;const calls=[];const h=harness(async (url,options)=>{calls.push([String(url),options?.method]);if(url==='/api/archives')return json({archives:deleted?[{id:'2',name:'Оставшееся',role:'owner'}]:[{id:'1',name:'Удаляемое',role:'owner'},{id:'2',name:'Оставшееся',role:'owner'}]});if(options?.method==='DELETE'){deleted=true;return json({ok:true})}return json({revision:'0',people:[]})});
+ h.context.alert=()=>{};await tick();await tick();h.context.prompt=()=> 'ошибка';await h.el('#archive-delete').onclick();assert.equal(deleted,false);assert.equal(calls.some(([url,method])=>method==='DELETE'),false);
+ h.context.prompt=()=> 'Удаляемое';await h.el('#archive-delete').onclick();assert.ok(calls.some(([url,method])=>method==='DELETE'&&url==='/api/archives?archive=1'));assert.equal(vm.runInContext('activeArchiveId',h.context),'2');assert.equal(h.el('#busy-dialog').open,false);
+});
