@@ -115,3 +115,14 @@ test('all-tree comparison loads only owned trees and finds matches outside the s
  assert.equal(r.status,200);const payload=JSON.parse(r.body);assert.equal(payload.matches.length,1);assert.equal(payload.matches[0].person.archive_id,'2');assert.equal(payload.matches[0].other.archive_id,'3');
  const q=queries.find(([sql])=>sql.includes('JOIN people p'));assert.ok(q[0].includes("m.role='owner'"));assert.deepEqual(q[1],['11']);
 });
+
+test('deleting trees requires explicit archive, ownership and another available tree',async()=>{
+ const headers={origin:'https://you-family.ru',cookie:'family_session='+('a'.repeat(64))};let role='viewer',ownCount=1,memberCount=1;const queries=[];
+ pool.query=async()=>({rows:[{account_id:'11',archive_id:'2',role}]});
+ pool.connect=async()=>({async query(q,args){queries.push([q,args]);if(q.startsWith('SELECT a.id FROM archives'))return {rows:[{id:'2'}]};if(q.startsWith('SELECT count(*) AS count FROM archive_members WHERE archive_id'))return {rows:[{count:memberCount}]};if(q.startsWith('SELECT count(*) AS count FROM archive_members WHERE account_id'))return {rows:[{count:ownCount}]};return {rows:[]}},release(){}});
+ assert.equal((await call('DELETE','/api/archives',{headers})).status,400);
+ assert.equal((await call('DELETE','/api/archives?archive=2',{headers})).status,403);
+ role='owner';assert.equal((await call('DELETE','/api/archives?archive=2',{headers})).status,409);assert.ok(!queries.some(([q])=>q.startsWith('DELETE FROM archives')));
+ ownCount=2;memberCount=2;assert.equal((await call('DELETE','/api/archives?archive=2',{headers})).status,409);assert.ok(!queries.some(([q])=>q.startsWith('DELETE FROM archives')));
+ memberCount=1;assert.equal((await call('DELETE','/api/archives?archive=2',{headers})).status,200);assert.deepEqual(queries.find(([q])=>q.startsWith('DELETE FROM archives'))[1],['2']);assert.ok(queries.some(([q])=>q==='COMMIT'));
+});

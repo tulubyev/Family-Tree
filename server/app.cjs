@@ -114,6 +114,21 @@ async function handler(req,res) {
       try{await client.query('BEGIN');const a=await client.query('INSERT INTO archives(name) VALUES($1) RETURNING id,name',[name]);await client.query("INSERT INTO archive_members(archive_id,account_id,role) VALUES($1,$2,'owner')",[a.rows[0].id,user.account_id]);await client.query('COMMIT');return respond(res,201,{archive:{...a.rows[0],role:'owner'}})}
       catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
     }
+    if(req.method==='DELETE' && url.pathname==='/api/archives'){
+      if(!archiveId)return respond(res,400,{error:'Выберите дерево для удаления.'});
+      if(user.role!=='owner')return respond(res,403,{error:'Удалить дерево может только владелец.'});
+      const client=await pool.connect();
+      try{
+        await client.query('BEGIN');await client.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE',[user.account_id]);
+        const owned=await client.query("SELECT a.id FROM archives a JOIN archive_members m ON m.archive_id=a.id WHERE a.id=$1 AND m.account_id=$2 AND m.role='owner' FOR UPDATE OF a",[archiveId,user.account_id]);
+        if(!owned.rows.length){await client.query('ROLLBACK');return respond(res,403,{error:'Нет доступа к удалению дерева.'})}
+        const members=await client.query('SELECT count(*) AS count FROM archive_members WHERE archive_id=$1',[archiveId]);
+        if(Number(members.rows[0].count)>1){await client.query('ROLLBACK');return respond(res,409,{error:'Нельзя удалить дерево, доступное другим участникам.'})}
+        const available=await client.query('SELECT count(*) AS count FROM archive_members WHERE account_id=$1',[user.account_id]);
+        if(Number(available.rows[0].count)<2){await client.query('ROLLBACK');return respond(res,409,{error:'Последнее доступное дерево удалить нельзя. Сначала создайте другое.'})}
+        await client.query('DELETE FROM archives WHERE id=$1',[archiveId]);await client.query('COMMIT');return respond(res,200,{ok:true});
+      }catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
+    }
     if(req.method==='GET' && url.pathname==='/api/matches'){
       if(user.role!=='owner')return respond(res,403,{error:'Совпадения доступны владельцу дерева.'});
       const other=url.searchParams.get('other'),scope=url.searchParams.get('scope');
